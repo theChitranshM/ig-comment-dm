@@ -474,6 +474,7 @@ const IC = {
   bolt: '<path d="M13 2 4 14h7l-1 8 9-12h-7z"/>',
   image: '<rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="9" cy="9" r="1.5"/><path d="m21 15-4.5-4.5L6 21"/>',
   pulse: '<path d="M3 12h4l3-8 4 16 3-8h4"/>',
+  reply: '<path d="M9 14 4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 6 6v3"/>',
   gear: '<path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/>',
   plus: '<path d="M12 5v14M5 12h14"/>', x: '<path d="M6 6l12 12M18 6 6 18"/>', check: '<path d="m5 12.5 4.5 4.5L19 7"/>',
   up: '<path d="m6 15 6-6 6 6"/>', down: '<path d="m6 9 6 6 6-6"/>', left: '<path d="m15 6-6 6 6 6"/>',
@@ -599,7 +600,7 @@ document.addEventListener('keydown', (e) => {
   const k = e.key.toLowerCase();
   if (S.gPending) {
     S.gPending = false;
-    const to = { a: 'automations', p: 'posts', l: 'activity', s: 'settings' }[k];
+    const to = { a: 'automations', p: 'posts', l: 'activity', r: 'replies', s: 'settings' }[k];
     if (to) { e.preventDefault(); go('#/' + to); }
     return;
   }
@@ -723,7 +724,7 @@ function renderLogin() {
 }
 
 /* ---------- shell ---------- */
-const TABS = [['automations', 'Automations', 'bolt'], ['posts', 'Posts', 'image'], ['activity', 'Activity', 'pulse'], ['settings', 'Settings', 'gear']];
+const TABS = [['automations', 'Automations', 'bolt'], ['posts', 'Posts', 'image'], ['activity', 'Activity', 'pulse'], ['replies', 'Replies', 'reply'], ['settings', 'Settings', 'gear']];
 function ensureShell() {
   if (S.shell) return;
   const nav = h('nav', { class: 'tabs', 'aria-label': 'Primary' }, TABS.map(([k, t]) => h('a', { href: '#/' + k, 'data-tab': k }, t)));
@@ -801,7 +802,7 @@ function route() {
 function buildView(tab) {
   clearTimers(); S.ui = {};
   S.shell.main.replaceChildren();
-  ({ automations: viewAutomations, posts: viewPosts, activity: viewActivity, settings: viewSettings })[tab](S.shell.main);
+  ({ automations: viewAutomations, posts: viewPosts, activity: viewActivity, replies: viewReplies, settings: viewSettings })[tab](S.shell.main);
 }
 function pageHead(title, sub, action) {
   return h('div', { class: 'ph' }, h('div', {}, h('h1', {}, title), sub && h('p', { class: 'sub' }, sub)), action);
@@ -1075,6 +1076,102 @@ function viewActivity(main) {
 }
 
 /* ---------- settings view ---------- */
+/* ---------- bulk replies view ---------- */
+const BULK_GAP_MS = 4000;
+const BULK_STATE = { ready: 'Ready', answered: 'Already answered', missing: 'Comment not found', error: 'Check failed', invalid: 'Invalid row',
+  sent: 'Sent', already_answered: 'Already answered', failed: 'Failed', skipped: 'Not sent' };
+function parseBulkFile(text) {
+  const t = text.trim(); let list;
+  if (t.startsWith('[')) list = JSON.parse(t);
+  else list = t.split(/\r?\n/).filter((l) => l.trim()).map((l, i) => { try { return JSON.parse(l); } catch { throw new Error(`Line ${i + 1} isn't valid JSON.`); } });
+  if (!Array.isArray(list) || !list.length) throw new Error('No rows found.');
+  const seen = new Set();
+  return list.map((r, i) => {
+    const row = { n: r.n ?? i + 1, comment_id: String(r.comment_id ?? ''), text: typeof r.text === 'string' ? r.text : '', state: null, note: '' };
+    if (!/^\d{5,30}$/.test(row.comment_id)) { row.state = 'invalid'; row.note = 'Missing or bad comment_id.'; }
+    else if (!row.text.trim()) { row.state = 'invalid'; row.note = 'Empty text.'; }
+    else if (seen.has(row.comment_id)) { row.state = 'invalid'; row.note = 'Duplicate comment_id in the file.'; }
+    seen.add(row.comment_id);
+    return row;
+  });
+}
+function viewReplies(main) {
+  const B = S.bulk || (S.bulk = { rows: [], running: false, stop: false, checked: false });
+  const dry = S.overview?.settings?.dry_run;
+  const body = h('div', {});
+  const render = () => {
+    const rows = B.rows;
+    const count = (s) => rows.filter((r) => r.state === s).length;
+    const ready = count('ready');
+    const file = h('input', { type: 'file', accept: '.jsonl,.json,.txt,application/json', hidden: true, onchange: async (e) => {
+      const f = e.target.files[0]; if (!f) return;
+      try { B.rows = parseBulkFile(await f.text()); B.checked = false; B.file = f.name; }
+      catch (err) { toast(err.message || 'Couldn’t read that file.', 'error'); return; }
+      render(); runCheck();
+    } });
+    const pick = h('button', { class: 'btn' + (rows.length ? '' : ' primary'), type: 'button', disabled: B.running, onclick: () => file.click() }, rows.length ? 'Choose another file' : 'Choose file');
+    const head = h('section', { class: 'sec' }, h('div', {}, h('h2', {}, 'Reply list'), h('p', { class: 'd' }, 'A JSONL file with one object per line: comment_id and text. Extra fields are ignored.')),
+      h('div', {}, file, h('div', { class: 'line' }, h('div', {}, rows.length ? h('div', { style: 'font-weight:500' }, `${B.file || 'List'}: ${plural(rows.length, 'row', 'rows')}`) : h('div', { class: 'help' }, 'No file loaded.'),
+        rows.length ? h('p', { class: 'help' }, B.checked ? `${ready} ready, ${count('answered')} already answered, ${count('missing') + count('invalid') + count('error')} need a look` : 'Checking each comment…') : ''), pick),
+      dry ? h('p', { class: 'help', style: 'margin-top:12px' }, 'Preview mode is on, so nothing can be sent. Turn it off in Settings first.') : ''));
+    const summary = rows.some((r) => r.state === 'sent' || r.state === 'failed' || r.state === 'already_answered') ? h('p', { class: 'help', style: 'margin:0 0 12px' },
+      `${count('sent')} sent, ${count('already_answered')} already answered, ${count('failed')} failed.`) : '';
+    const list = h('div', { class: 'rows' }, rows.map((r) => h('div', { class: 'row', style: 'display:grid;grid-template-columns:44px 1fr auto;gap:12px;align-items:start;padding:10px 0;border-top:1px solid var(--line)' },
+      h('span', { class: 'mute' }, '#' + r.n),
+      h('div', {}, h('div', { style: 'word-break:break-word' }, r.text || '(empty)'), h('div', { class: 'help' }, r.comment_id + (r.note ? ' · ' + r.note : ''))),
+      h('span', { class: 'tok' }, r.state ? BULK_STATE[r.state] : '…'))));
+    const actions = rows.length ? h('div', { style: 'display:flex;gap:8px;margin:16px 0;flex-wrap:wrap' },
+      B.running
+        ? h('button', { class: 'btn', type: 'button', onclick: () => { B.stop = true; } }, 'Stop after this one')
+        : h('button', { class: 'btn primary', type: 'button', disabled: !ready || dry || !B.checked, onclick: runSend }, `Send ${plural(ready, 'reply', 'replies')}`),
+      rows.some((r) => ['sent', 'failed', 'already_answered'].includes(r.state)) ? h('button', { class: 'btn', type: 'button', onclick: downloadLog }, 'Download results') : '') : '';
+    body.replaceChildren(head, actions, summary, list);
+  };
+  async function runCheck() {
+    const todo = B.rows.filter((r) => !r.state);
+    try {
+      for (let i = 0; i < todo.length; i += 20) {
+        const chunk = todo.slice(i, i + 20);
+        const res = await api('POST', '/api/bulk-replies/check', { rows: chunk.map(({ comment_id, text }) => ({ comment_id, text })) });
+        res.rows.forEach((x, j) => { chunk[j].state = x.state; chunk[j].note = x.error || (x.nested ? 'Reply to a reply' : ''); });
+        if (S.tab === 'replies') render();
+      }
+      B.checked = true;
+    } catch { B.rows.forEach((r) => { if (!r.state) { r.state = 'error'; r.note = 'Check didn’t finish.'; } }); B.checked = true; }
+    if (S.tab === 'replies') render();
+  }
+  async function runSend() {
+    const todo = B.rows.filter((r) => r.state === 'ready');
+    if (!await confirmDialog({ title: `Post ${plural(todo.length, 'reply', 'replies')}?`, body: 'Each goes up publicly under its comment, about 4 seconds apart. It stops at the first error. Posted replies can’t be recalled from here.', ok: 'Post replies' })) return;
+    B.running = true; B.stop = false; render();
+    for (const r of todo) {
+      if (B.stop) break;
+      try {
+        const res = await api('POST', '/api/bulk-replies/send', { comment_id: r.comment_id, text: r.text }, { silent: true });
+        r.state = res.result === 'already_answered' ? 'already_answered' : 'sent'; r.note = res.reply_id ? 'Reply ' + res.reply_id : '';
+      } catch (e) {
+        r.state = 'failed'; r.note = e.message;
+        toast(`Stopped at #${r.n}: ${e.message}`, 'error');
+        break;
+      }
+      if (S.tab === 'replies') render();
+      await new Promise((ok) => setTimeout(ok, BULK_GAP_MS));
+    }
+    todo.forEach((r) => { if (r.state === 'ready') r.state = 'skipped'; });
+    B.running = false; B.stop = false;
+    if (S.tab === 'replies') render();
+    toast('Bulk replies finished.', 'ok');
+  }
+  function downloadLog() {
+    const out = B.rows.map(({ n, comment_id, state, note }) => ({ n, comment_id, state, note }));
+    const a = h('a', { href: URL.createObjectURL(new Blob([out.map((o) => JSON.stringify(o)).join('\n') + '\n'], { type: 'application/x-ndjson' })), download: 'bulk-replies-results.jsonl' });
+    a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  }
+  main.append(pageHead('Replies', 'Post a prepared list of public replies to comments on your own posts.'), body);
+  render();
+  if (B.rows.some((r) => !r.state) && !B.running) runCheck();
+}
+
 function viewSettings(main) {
   const o = S.overview;
   const sec = (title, desc, ...body) => h('section', { class: 'sec' }, h('div', {}, h('h2', {}, title), desc && h('p', { class: 'd' }, desc)), h('div', {}, body));
@@ -1112,7 +1209,7 @@ function viewSettings(main) {
     sec('Appearance', null, segmented('theme', [['auto', 'Auto'], ['light', 'Light'], ['dark', 'Dark']], theme, applyTheme, 'Theme')),
     sec('Keyboard shortcuts', null, h('dl', { class: 'kl' },
       h('dt', {}, h('kbd', {}, 'N')), h('dd', {}, 'New automation'),
-      h('dt', {}, h('kbd', {}, 'G'), h('kbd', {}, 'A'), h('kbd', {}, 'P'), h('kbd', {}, 'L'), h('kbd', {}, 'S')), h('dd', {}, 'Go to Automations, Posts, Activity, Settings (press G, then the letter)'),
+      h('dt', {}, h('kbd', {}, 'G'), h('kbd', {}, 'A'), h('kbd', {}, 'P'), h('kbd', {}, 'L'), h('kbd', {}, 'R'), h('kbd', {}, 'S')), h('dd', {}, 'Go to Automations, Posts, Activity, Replies, Settings (press G, then the letter)'),
       h('dt', {}, h('kbd', {}, 'Ctrl'), h('kbd', {}, 'Enter')), h('dd', {}, 'Save in the editor (⌘ Enter on Mac)'),
       h('dt', {}, h('kbd', {}, 'Esc')), h('dd', {}, 'Close the editor or a dialog'))),
     sec('How it works', null, h('ol', { class: 'steps' },

@@ -3,6 +3,7 @@
 import { graph, getConfig, ledger, poll, matchRule, newBudget, _resetCaches, log } from "./core.js";
 import { normalizeConfig, normalizeAutomation, validateAutomation, applyEdit, runsOn } from "./automations.js";
 import { alertChannels, notify } from "./alerts.js";
+import { checkRows, sendRow, MAX_CHECK_ROWS } from "./bulk.js";
 
 const SESSION_DAYS = 30;
 const CSRF_HEADER = "x-requested-with";
@@ -210,6 +211,27 @@ export async function api(request, env, url) {
         results,
       });
     }
+  }
+
+  // POST /api/bulk-replies/check — read-only: which rows are ready, already answered, or missing
+  if (method === "POST" && path === "/api/bulk-replies/check") {
+    const body = await readBody(request);
+    const rows = Array.isArray(body?.rows) ? body.rows : null;
+    if (!rows?.length || rows.length > MAX_CHECK_ROWS) return fail(400, `Send 1 to ${MAX_CHECK_ROWS} rows per check.`);
+    if (!env.IG_USERNAME) return fail(409, "IG_USERNAME isn't set, so your own replies can't be recognised.");
+    return json({ rows: await checkRows(env, rows) });
+  }
+
+  // POST /api/bulk-replies/send — one reply per call; the dashboard paces and stops on error
+  if (method === "POST" && path === "/api/bulk-replies/send") {
+    if (cfg.dry_run) return fail(409, "Preview mode is on, so nothing can be sent. Turn it off in Settings first.");
+    if (!env.IG_USERNAME) return fail(409, "IG_USERNAME isn't set, so your own replies can't be recognised.");
+    const gate = await call("hit", { key: "bulk-send", limit: 30, windowMs: 60_000 });
+    if (!gate.ok) return json({ error: "Slow down: too many replies in a minute." }, 429, { "retry-after": String(gate.retryAfter) });
+    const r = await sendRow(env, await readBody(request));
+    log("bulk_reply", { result: r.ok ? r.result : "failed", status: r.status ?? 200 });
+    if (!r.ok) return json({ error: r.error, comment_id: r.comment_id ?? null, transient: r.transient ?? false }, r.status ?? 502);
+    return json(r);
   }
 
   // GET /api/posts

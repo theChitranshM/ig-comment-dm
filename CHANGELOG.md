@@ -2,6 +2,11 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+- Replies tab: load a JSONL list of `comment_id` and `text`, check every comment, then post the public replies one at a time, about 4 seconds apart. It stops at the first error, skips comments you already answered, and respects preview mode.
+
 ## [1.5.0] - 2026-11-12
 
 ### Security

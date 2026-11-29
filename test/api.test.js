@@ -1327,3 +1327,99 @@ describe("hardening", () => {
     }
   });
 });
+
+describe("bulk replies", () => {
+  const seed = async (cfg = {}) => {
+    await putConfig(env, cfg);
+    g.commentInfo = {
+      "10001": { username: "fan1", replies: [] },
+      "10002": { username: "fan2", replies: [{ id: "r9", username: "TestUser", text: "hi" }] },
+      "10003": { username: "fan3", parent_id: "10001" }, // a reply to someone's reply
+    };
+  };
+  const send = (comment_id, text = "hello 😭") => req("POST", "/api/bulk-replies/send", { body: { comment_id, text } });
+
+  test("requires login", async () => {
+    await seed();
+    assert.equal((await req("POST", "/api/bulk-replies/check", { auth: "none", body: { rows: [] } })).status, 401);
+    assert.equal((await req("POST", "/api/bulk-replies/send", { auth: "none", body: {} })).status, 401);
+    assert.equal((await req("POST", "/api/bulk-replies/send", { auth: "cookie", csrf: false, body: {} })).status, 403);
+  });
+
+  test("check: ready, already answered, nested, missing, invalid; sends nothing", async () => {
+    await seed();
+    const rows = ["10001", "10002", "10003", "99999", "abc"].map((comment_id) => ({ comment_id, text: "x" }));
+    rows.push({ comment_id: "10001", text: "  " });
+    const r = await req("POST", "/api/bulk-replies/check", { body: { rows } });
+    assert.equal(r.status, 200);
+    assert.deepEqual(r.json.rows.map((x) => x.state), ["ready", "answered", "ready", "missing", "invalid", "invalid"]);
+    assert.equal(r.json.rows[2].nested, true);
+    assert.equal(g.posts.length, 0);
+  });
+
+  test("check: row limits", async () => {
+    await seed();
+    assert.equal((await req("POST", "/api/bulk-replies/check", { body: { rows: [] } })).status, 400);
+    const many = Array.from({ length: 21 }, () => ({ comment_id: "10001", text: "x" }));
+    assert.equal((await req("POST", "/api/bulk-replies/check", { body: { rows: many } })).status, 400);
+  });
+
+  test("send: posts the text byte-for-byte to /<comment>/replies and returns the reply id", async () => {
+    await seed();
+    const r = await send("10001", "every time 😭💀 ❤️");
+    assert.equal(r.status, 200);
+    assert.deepEqual([r.json.result, r.json.reply_id], ["sent", "reply1"]);
+    assert.equal(g.replies.length, 1);
+    assert.equal(g.replies[0].target, "10001");
+    assert.equal(g.replies[0].body.message, "every time 😭💀 ❤️");
+  });
+
+  test("send: skips a comment the owner already answered (case-insensitive username)", async () => {
+    await seed();
+    const r = await send("10002");
+    assert.equal(r.status, 200);
+    assert.equal(r.json.result, "already_answered");
+    assert.equal(g.replies.length, 0);
+  });
+
+  test("send: a reply to a reply goes through", async () => {
+    await seed();
+    const r = await send("10003");
+    assert.equal(r.status, 200);
+    assert.equal(r.json.nested, true);
+    assert.equal(g.replies.length, 1);
+  });
+
+  test("send: preview mode refuses; missing comment and bad rows send nothing", async () => {
+    await seed({ dry_run: true });
+    assert.equal((await send("10001")).status, 409);
+    await seed();
+    assert.equal((await send("99999")).status, 502);
+    assert.equal((await send("abc")).status, 400);
+    assert.equal((await send("10001", "")).status, 400);
+    assert.equal((await send("10001", "x".repeat(2201))).status, 400);
+    assert.equal(g.replies.length, 0);
+  });
+
+  test("send: a Graph failure reports the error and does not retry", async () => {
+    await seed();
+    g.failNext("reply", { status: 400, body: { error: { message: "nope", code: 100 } } });
+    const r = await send("10001");
+    assert.equal(r.status, 502);
+    assert.match(r.json.error, /nope/);
+    assert.equal(g.replies.length, 1);
+  });
+
+  test("send: throttled at 30 per minute", async () => {
+    await seed();
+    for (let i = 0; i < 30; i++) assert.equal((await send("10001")).status, 200);
+    assert.equal((await send("10001")).status, 429);
+  });
+
+  test("needs IG_USERNAME to recognise own replies", async () => {
+    await seed();
+    delete env.IG_USERNAME;
+    assert.equal((await send("10001")).status, 409);
+    assert.equal((await req("POST", "/api/bulk-replies/check", { body: { rows: [{ comment_id: "10001", text: "x" }] } })).status, 409);
+  });
+});

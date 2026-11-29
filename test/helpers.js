@@ -117,9 +117,10 @@ export function changesPayload(value, entryId = IG_ID) {
 export function installGraph() {
   const realFetch = globalThis.fetch;
   const calls = [];
-  const queues = { dm: [], reply: [], like: [], profile: [], refresh: [], comments: [], media: [], accounts: [] };
+  const queues = { dm: [], reply: [], like: [], profile: [], refresh: [], comments: [], media: [], accounts: [], commentinfo: [] };
   const g = {
     calls,
+    commentInfo: {},             // commentId -> {username, parent_id, replies:[{id,username,text}]}
     comments: {},                // mediaId -> array of rows {id,text,timestamp,from}
     media: [],                   // rows for GET /<IG_ID>/media
     follows: {},                 // IGSID -> true if they follow the account
@@ -149,6 +150,7 @@ export function installGraph() {
     else if (method === "GET" && (m = /^\/v27\.0\/([^/]+)\/comments$/.exec(path))) kind = "comments";
     else if (method === "GET" && path === `/v27.0/${IG_ID}/media`) kind = "media";
     else if (method === "GET" && path === `/v27.0/${IG_ID}`) kind = "accounts";
+    else if (method === "GET" && (m = /^\/v27\.0\/(\d+)$/.exec(path)) && url.searchParams.get("fields")?.startsWith("id,username,parent_id")) kind = "commentinfo";
     else if (method === "GET" && (m = /^\/v27\.0\/(\d+)$/.exec(path)) && url.searchParams.get("fields") === "is_user_follow_business") kind = "profile";
     const call = { kind, host: url.host, method, path, query: Object.fromEntries(url.searchParams), body, auth: headers.get("authorization"), target: m?.[1] };
     calls.push(call);
@@ -166,6 +168,14 @@ export function installGraph() {
       case "refresh": return R(200, g.refreshResponse);
       case "comments": return R(200, { data: g.comments[call.target] ?? [] });
       case "media": return R(200, { data: g.media });
+      case "commentinfo": {
+        const c = g.commentInfo[call.target];
+        if (!c) return R(400, { error: { message: "Object does not exist", code: 100 } });
+        if (c.parent_id && url.searchParams.get("fields").includes("replies")) return R(400, { error: { message: "(#100) Field is only available for top-level comments.", code: 100 } });
+        const out = { id: call.target, username: c.username, parent_id: c.parent_id };
+        if (!c.parent_id && url.searchParams.get("fields").includes("replies")) out.replies = { data: c.replies ?? [] };
+        return R(200, out);
+      }
       case "accounts": return R(200, { id: IG_ID, username: "testuser" });
       default: return R(404, { error: { message: "unrouted " + method + " " + path } });
     }

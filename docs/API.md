@@ -162,6 +162,8 @@ New posts in `media_ids` get an `allowed_at` timestamp of "now". Switching `all_
 |---|---|---|---|
 | POST | `/api/try` | `{ "text": "diwalii pls", "media_id": "…" (optional) }` | `{ "match": { "automation_id","name","keyword","mode" } \| null }`. Tests **saved, enabled** automations only; unsaved edits in the editor aren't included. With `media_id`, only automations running on that post are considered. `text` is cut to 500 characters. |
 | GET | `/api/activity?limit=50` | | `{ "items": [Activity] }`, newest first |
+| POST | `/api/bulk-replies/check` | `{ "rows": [{ "comment_id", "text" }] }` (1 to 20) | `{ "rows": [{ "comment_id", "state": "ready" \| "answered" \| "missing" \| "invalid" \| "error", "nested"?, "error"? }] }`. Read-only. |
+| POST | `/api/bulk-replies/send` | `{ "comment_id", "text" }` | `{ "result": "sent" \| "already_answered", "comment_id", "reply_id" }`. Posts one public reply. Reads the comment first and never replies twice. `409` in preview mode, `429` past 30 a minute. |
 | POST | `/api/reconnect` | | `{ "link": "https://www.facebook.com/…" }`: open it to reconnect Instagram. The link is valid for 15 minutes. `409` if `APP_ID` or `LOGIN_CONFIG_ID` isn't set |
 | POST | `/api/alerts/test` | | `{ "sent": 1, "channels": [...] }`: sends a test message to the alert webhook. `sent` counts the channels that accepted it. `409` if no alert webhook is set |
 | PUT | `/api/settings` | `{ "dry_run"?: bool, "exclude_media_ids"?: [...] }` | `{ "settings": { "dry_run", "exclude_media_ids" } }` |
