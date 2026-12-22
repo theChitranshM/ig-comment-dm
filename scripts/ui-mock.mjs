@@ -159,6 +159,7 @@ function withStats(a) {
   return { ...a, stats: {
     sent: sent.length + (a.id === 'a_diwali' ? 118 : a.id === 'a_eye' ? 41 : 7), failed: mine.filter((x) => x.stage === 'failed').length,
     pending: mine.filter((x) => ['new', 'dm_sent'].includes(x.stage)).length,
+    tapped: a.follow_gate ? 90 : 0, unlocked: a.follow_gate ? 61 : 0, link_taps: a.track ? 37 : 0,
     last_sent_at: sent.length ? sent.map((x) => x.updated_at).sort().at(-1) : null } };
 }
 
@@ -195,7 +196,8 @@ function validate(a, id) {
 const clean = (b, base = {}) => {
   const a = { ...base };
   for (const k of ['name', 'dm', 'link', 'ack', 'opener', 'opener_button', 'gate_text', 'gate_button']) if (k in b) a[k] = String(b[k] ?? '').trim();
-  if ('like' in b) a.like = b.like === true;
+  for (const k of ['like', 'once', 'track']) if (k in b) a[k] = b[k] === true;
+  if ('ack_more' in b) a.ack_more = (b.ack_more || []).map((x) => String(x).trim()).filter(Boolean);
   if ('follow_gate' in b) a.follow_gate = b.follow_gate === true;
   if ('keyword' in b) a.keyword = String(b.keyword ?? '').trim().toUpperCase();
   if ('aliases' in b) a.aliases = (b.aliases || []).map((x) => String(x).trim().toUpperCase()).filter(Boolean);
@@ -240,8 +242,9 @@ async function api(req, res, url) {
         sent_total: automations.reduce((n, a) => n + withStats(a).stats.sent, 0),
         failed: activity.filter((x) => x.stage === 'failed').length,
         pending: activity.filter((x) => ['new', 'dm_sent'].includes(x.stage)).length,
+        tapped: 90, unlocked: 61, link_taps: 37, days: [2, 5, 3, 8, 13, 9, 4, 6, 11, 20, 16, 7, 5, 3],
       },
-      settings,
+      settings, features: ['retry', 'ack_more', 'name', 'once', 'track', 'counts'],
       alerts: { webhook: false },
     });
   }
@@ -298,6 +301,18 @@ async function api(req, res, url) {
     const limit = Math.min(Number(url.searchParams.get('limit')) || 50, 200);
     return json(res, 200, { items: [...activity].sort((a, b) => b.updated_at.localeCompare(a.updated_at)).slice(0, limit) });
   }
+  if (path === '/api/bulk-replies/check' && method === 'POST') {
+    return json(res, 200, { rows: (body.rows || []).map((r, i) => ({ comment_id: r.comment_id, state: 'ready', user: activity[i].user, nested: false })) });
+  }
+  if (path === '/api/activity/retry' && method === 'POST') {
+    const rows = activity.filter((x) => x.stage === 'failed' && (body.comment_ids || []).includes(x.comment_id));
+    const results = rows.map((x) => {
+      const gone = /unavailable/.test(x.note);
+      Object.assign(x, { stage: gone ? 'failed' : 'done', note: gone ? x.note : null, updated_at: new Date().toISOString() });
+      return { comment_id: x.comment_id, result: x.stage, note: x.note };
+    });
+    return json(res, 200, { sent: results.filter((r) => r.result === 'done').length, queued: 0, failed: results.filter((r) => r.result === 'failed').length, results });
+  }
   if (path === '/api/alerts/test' && method === 'POST') return json(res, 200, { sent: 1, channels: [{ channel: 'ntfy', ok: true }] });
   if (path === '/api/reconnect' && method === 'POST') {
     healthMode = 'ok';
@@ -322,7 +337,7 @@ http.createServer(async (req, res) => {
       const html = await readFile(APP, 'utf8');
       res.writeHead(200, {
         'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store',
-        'content-security-policy': "default-src 'none'; img-src https: data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+        'content-security-policy': "default-src 'none'; img-src 'self' https: data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
       });
       return res.end(html);
     }

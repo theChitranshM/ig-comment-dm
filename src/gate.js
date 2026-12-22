@@ -5,7 +5,7 @@
 //
 // Webhook field: messaging_postbacks (npm run admin -- subscribe). Only postbacks are read;
 // message text is never parsed, stored or logged.
-import { graph, ledger, log, getConfig, dmText } from "./core.js";
+import { graph, ledger, log, getConfig, dmText, personal } from "./core.js";
 
 export const GATE_DEFAULTS = {
   opener: "tap below and i'll send it over 👇",
@@ -23,7 +23,7 @@ const buttonMessage = (text, title, payload) => ({
 });
 
 // The private reply sent for a matched comment when the gate is on.
-export const openerMessage = (rule) => buttonMessage(pick(rule, "opener"), pick(rule, "opener_button"), payloadFor(rule, 1));
+export const openerMessage = (rule, name) => buttonMessage(personal(pick(rule, "opener"), name), pick(rule, "opener_button"), payloadFor(rule, 1));
 
 // Postback taps from webhook payloads: [{ mid, senderId, payload }]. Echoes and other events are ignored.
 export function extractPostbacks(payload, igId) {
@@ -56,13 +56,21 @@ export async function handlePostback(env, { mid, senderId, payload }) {
   if (!rule || rule.enabled === false) return { result: "inactive" };
   if (config.dry_run) { log("unlock_preview", { automation: id }); return { result: "dry_run" }; }
 
+  // People, not taps: each one counts once per automation.
+  const count = async (what) => {
+    try { if ((await call("once", { key: `${what}:${id}:${senderId}` })).first) await call("count", { automation: id, what }); }
+    catch (e) { log("count_failed", { automation: id, error: String(e) }); } // a missed count never costs someone their link
+  };
+  await count("tapped");
   const who = await graph(env, "GET", senderId, { query: { fields: "is_user_follow_business" } });
   // If Instagram won't say, let them through rather than leave them stuck.
   const follows = who.ok ? who.data?.is_user_follow_business !== false : true;
   if (!who.ok) log("follow_check_failed", { automation: id, error: who.error });
 
   if (follows) {
-    const r = await send(env, senderId, { text: dmText(rule) });
+    const name = rule.dm.includes("{name}") ? (await call("recall", { person: senderId }).catch(() => ({}))).name : null;
+    const r = await send(env, senderId, { text: dmText(rule, { config, name }) });
+    if (r.ok) await count("unlocked");
     log(r.ok ? "unlocked" : "unlock_failed", { automation: id, error: r.ok ? undefined : r.error });
     return { result: r.ok ? "unlocked" : "failed" };
   }

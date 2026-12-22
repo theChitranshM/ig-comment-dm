@@ -5,7 +5,17 @@ All notable changes to this project are documented here. The format follows [Kee
 ## [Unreleased]
 
 ### Added
+- `ack_more`: rotate through up to 6 public replies instead of posting the same words every time.
+- `{name}` in the DM and public replies becomes the commenter's @username.
+- `once`: one DM per person per automation. Off for existing automations, on for new ones made in the dashboard.
+- `track`: count taps on the DM's link through `/go/<id>`. Off by default.
+- Counts of people who tapped the follow to unlock button and who got the link, DMs per post, and DMs per day for two weeks.
+- `POST /api/activity/retry`: try failed comments again. A person who already got the DM never gets it twice.
+- `POST /api/bulk-replies/check` also says who wrote each comment.
 - Replies tab: load a JSONL list of `comment_id` and `text`, check every comment, then post the public replies one at a time, about 4 seconds apart. It stops at the first error, skips comments you already answered, and respects preview mode.
+
+### Fixed
+- The all-time sent count no longer shrinks when 30-day-old comment records are deleted.
 
 ## [1.5.0] - 2026-11-12
 

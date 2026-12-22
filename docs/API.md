@@ -33,6 +33,9 @@ The dashboard at `/app` is a single page served by the Worker. It talks to `/api
   "link": "https://github.com/…",   // optional, "" if none
   "ack": "sent 🪔 check your dms",  // optional public reply, "" if none
   "like": true,                      // like the comment after the DM succeeds
+  "ack_more": ["it's in your dms"],  // up to 5 more public replies; each comment gets one of them
+  "once": false,                     // true: one DM per person, however often they comment
+  "track": false,                    // true: the link goes through /go/<id>, which counts taps
   "follow_gate": false,              // DM a button; only followers get the link
   "opener": "", "opener_button": "", // follow_gate: first DM + button ("" = default)
   "gate_text": "", "gate_button": "",// follow_gate: message for non-followers + re-check button
@@ -40,11 +43,16 @@ The dashboard at `/app` is a single page served by the Worker. It talks to `/api
   "media_ids": ["1792…", "1819…"],  // posts it runs on when all_posts is false
   "created_at": "2026-11-11T03:00:00.000Z",
   "updated_at": "2026-11-11T03:00:00.000Z",
-  "stats": { "sent": 12, "failed": 0, "pending": 1, "last_sent_at": "2026-11-11T05:00:00.000Z" } // read-only
+  "stats": { "sent": 12, "failed": 0, "pending": 1, "last_sent_at": "2026-11-11T05:00:00.000Z",
+             "tapped": 9, "unlocked": 6, "link_taps": 4 } // read-only
 }
 ```
 
 Only comments posted **after** a post was added to an automation fire automatically. Older ones show up in `/api/automations/:id/waiting` and are sent on request.
+
+`{name}` in `dm`, `opener`, `ack` or `ack_more` becomes the commenter's @username, and drops out when it isn't known.
+
+`stats.tapped` and `stats.unlocked` count people (once each per 30 days) who tapped the follow to unlock button and who got the link. `stats.link_taps` counts opens of `/go/<id>`, link previews left out. `stats.sent` keeps growing after the 30-day comment records are deleted.
 
 The server keeps an internal record of when each post was added (`allowed_at`, `all_posts_since`). Those fields are not returned by the API. Legacy ledger records from before automations had ids are folded into the stats of the automation with the same keyword.
 
@@ -58,6 +66,7 @@ The server keeps an internal record of when each post was added (`allowed_at`, `
   "product_type": "REELS",          // FEED | REELS | STORY | AD
   "thumbnail": "https://…",         // image URL to show (thumbnail_url for video, media_url for image), may be null
   "permalink": "https://www.instagram.com/reel/…",
+  "dms_sent": 12,                   // DMs sent from this post in the last 30 days
   "timestamp": "2026-11-09T02:14:35+0000",
   "comments_count": 4,
   "trial": false,                   // reel not shared to the main feed (likely a trial reel)
@@ -77,7 +86,7 @@ The server keeps an internal record of when each post was added (`allowed_at`, `
   "text": "diwali pls",
   "media_id": "1792…",
   "source": "webhook",              // webhook | poll
-  "stage": "done",                  // new | dm_sent | done | done_noack | failed
+  "stage": "done",                  // new | dm_sent | done | done_noack | failed | skipped (already had this DM)
   "attempts": 1,
   "note": null,                     // error text for failed / retries
   "updated_at": "2026-11-11T05:00:00.000Z"
@@ -87,6 +96,8 @@ The server keeps an internal record of when each post was added (`allowed_at`, `
 ---
 
 ## Endpoints
+
+`GET /go/:id` is public: it forwards to that automation's `link` and counts the tap.
 
 ### Session
 | Method | Path | Body | Returns |
@@ -109,7 +120,9 @@ The server keeps an internal record of when each post was added (`allowed_at`, `
     "account_subscribed": true,      // account subscribed to the app
     "webhook_postbacks": null        // button taps (messaging_postbacks): null if no enabled automation uses follow to unlock, else true or false
   },
-  "totals": { "automations": 3, "active": 3, "sent_24h": 3, "sent_total": 3, "failed": 0, "pending": 0 },
+  "totals": { "automations": 3, "active": 3, "sent_24h": 3, "sent_total": 3, "failed": 0, "pending": 0,
+              "tapped": 0, "unlocked": 0, "link_taps": 0, "days": [0, 0, …] }, // days: DMs per 24 hours, 14 of them, the last ending now
+  "features": ["retry", "ack_more", "name", "once", "track", "counts"], // what this version supports
   "settings": { "dry_run": false, "exclude_media_ids": [] }
 }
 ```
@@ -127,12 +140,12 @@ The server keeps an internal record of when each post was added (`allowed_at`, `
 | DELETE | `/api/automations/:id` | | `{ "ok": true }` |
 | POST | `/api/automations/reorder` | `{ "ids": ["a_1","a_2"] }` | `{ "ok": true }` |
 
-Editable fields: `name`, `enabled`, `keyword`, `aliases`, `match`, `dm`, `link`, `ack`, `like`, `follow_gate`, `opener`, `opener_button`, `gate_text`, `gate_button`, `all_posts`, `media_ids`. Anything else in the body is ignored. Keywords and aliases are stored uppercase.
+Editable fields: `name`, `enabled`, `keyword`, `aliases`, `match`, `dm`, `link`, `ack`, `ack_more`, `once`, `track`, `like`, `follow_gate`, `opener`, `opener_button`, `gate_text`, `gate_button`, `all_posts`, `media_ids`. Anything else in the body is ignored. Keywords and aliases are stored uppercase.
 
 Validation errors come back as `400 { "error": "…" }`:
 - `keyword` (at most 60 characters) and `dm` are required. `name` is at most 80.
 - `link` must be `http(s)://…` or empty.
-- The DM, including the link, is at most 1000 characters. `ack` is at most 300.
+- The DM, including the link, is at most 1000 characters. `ack` and each `ack_more` are at most 300.
 - `opener` and `gate_text` are at most 600 characters. `opener_button` and `gate_button` are at most 20 characters.
 - A keyword or alias already used by **another enabled automation on an overlapping post** is rejected, and the message names that automation. An all-posts automation overlaps with every other one. Paused automations are ignored, so the check also runs when you re-enable one.
 
@@ -162,7 +175,8 @@ New posts in `media_ids` get an `allowed_at` timestamp of "now". Switching `all_
 |---|---|---|---|
 | POST | `/api/try` | `{ "text": "diwalii pls", "media_id": "…" (optional) }` | `{ "match": { "automation_id","name","keyword","mode" } \| null }`. Tests **saved, enabled** automations only; unsaved edits in the editor aren't included. With `media_id`, only automations running on that post are considered. `text` is cut to 500 characters. |
 | GET | `/api/activity?limit=50` | | `{ "items": [Activity] }`, newest first |
-| POST | `/api/bulk-replies/check` | `{ "rows": [{ "comment_id", "text" }] }` (1 to 20) | `{ "rows": [{ "comment_id", "state": "ready" \| "answered" \| "missing" \| "invalid" \| "error", "nested"?, "error"? }] }`. Read-only. |
+| POST | `/api/activity/retry` | `{ "comment_ids": [...] }` (1 to 50) | `{ "sent", "queued", "failed", "results": [{ "comment_id", "result", "note" }] }`. Tries **failed** comments again; any other comment is left alone. A comment whose DM already went out only gets its public reply. Shares the per-run send budget, so the rest come back as `queued`. `409` in preview mode. |
+| POST | `/api/bulk-replies/check` | `{ "rows": [{ "comment_id", "text" }] }` (1 to 20) | `{ "rows": [{ "comment_id", "state": "ready" \| "answered" \| "missing" \| "invalid" \| "error", "user"?, "nested"?, "error"? }] }`. Read-only. `user` is who wrote the comment. |
 | POST | `/api/bulk-replies/send` | `{ "comment_id", "text" }` | `{ "result": "sent" \| "already_answered", "comment_id", "reply_id" }`. Posts one public reply. Reads the comment first and never replies twice. `409` in preview mode, `429` past 30 a minute. |
 | POST | `/api/reconnect` | | `{ "link": "https://www.facebook.com/…" }`: open it to reconnect Instagram. The link is valid for 15 minutes. `409` if `APP_ID` or `LOGIN_CONFIG_ID` isn't set |
 | POST | `/api/alerts/test` | | `{ "sent": 1, "channels": [...] }`: sends a test message to the alert webhook. `sent` counts the channels that accepted it. `409` if no alert webhook is set |
