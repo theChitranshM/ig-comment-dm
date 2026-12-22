@@ -1,7 +1,7 @@
 import { test, describe, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import worker from "../src/index.js";
-import { matchRule } from "../src/core.js";
+import { matchRule, ackFor, personal, ledger } from "../src/core.js";
 import {
   IG_ID, makeEnv, makeCtx, putConfig, installGraph, webhookReq, sign,
   commentValue, changesPayload, _resetCaches, isoAgo, H, D,
@@ -632,5 +632,96 @@ describe("like-only connection", () => {
     } finally { globalThis.fetch = realFetch; }
     assert.equal(JSON.parse(await env.KV.get("like_token")).access_token, "newlike");
     assert.notEqual(JSON.parse((await env.KV.get("token")) ?? "{}").access_token, "newlike");
+  });
+});
+
+describe("replies that vary, names, one DM each, counted links", () => {
+  const set = async (extra) => {
+    const cfg = JSON.parse(await env.KV.get("config"));
+    Object.assign(cfg.rules[0], extra);
+    await env.KV.put("config", JSON.stringify(cfg));
+    _resetCaches();
+  };
+  const stats = () => ledger(env)("stats");
+  const go = (id, init = {}) => worker.fetch(new Request(`https://x/go/${id}`, init), env, ctx);
+
+  test("public replies rotate, and the same comment always gets the same words", async () => {
+    const rule = { ack: "one", ack_more: ["two", "three"] };
+    const got = new Set(Array.from({ length: 40 }, (_, i) => ackFor(rule, `18${i}`)));
+    assert.deepEqual([...got].sort(), ["one", "three", "two"]);
+    assert.equal(ackFor(rule, "18099"), ackFor(rule, "18099"));
+    assert.equal(ackFor({ ack: "", ack_more: [] }, "1"), "");
+  });
+  test("{name} becomes their username, and drops out cleanly when unknown", async () => {
+    assert.equal(personal("hey {name}, here", "mira"), "hey @mira, here");
+    assert.equal(personal("hey {name}, here", null), "hey, here");
+    await set({ dm: "hey {name}, it's here", ack: "sent {name}" });
+    await hook(changesPayload(commentValue({ id: "N1" })));
+    const who = g.dms[0].body.message.text.match(/^hey @(\S+), it's here/)[1];
+    assert.equal(g.replies[0].body.message, `sent @${who}`);
+  });
+  test("{name} still works after a follow to unlock tap", async () => {
+    await set({ dm: "hey {name}, it's here", follow_gate: true });
+    await hook(changesPayload(commentValue({ id: "N2" })));
+    g.follows["555"] = true;
+    await hook({ object: "instagram", entry: [{ id: IG_ID, messaging: [{ sender: { id: "555" }, postback: { mid: "T1", payload: "unlock:a_diwali:1" } }] }] });
+    assert.match(g.dms.at(-1).body.message.text, /^hey @\S+, it's here/);
+    const { by } = await stats();
+    assert.equal(by.a_diwali.tapped, 1);
+    assert.equal(by.a_diwali.unlocked, 1);
+  });
+  test("once: a second comment from the same person gets no second DM", async () => {
+    await set({ once: true });
+    await hook(changesPayload(commentValue({ id: "O1" })));
+    await hook(changesPayload(commentValue({ id: "O2" })));
+    assert.equal(g.dms.length, 1);
+    assert.equal(stageOf("O2"), "skipped");
+    assert.equal((await stats()).totals.pending, 0);
+  });
+  test("once: if the first DM failed, the next comment still gets it", async () => {
+    await set({ once: true });
+    g.failNext("dm", { status: 400, body: { error: { message: "nope", code: 100 } } });
+    await hook(changesPayload(commentValue({ id: "O3" })));
+    await hook(changesPayload(commentValue({ id: "O4" })));
+    assert.equal(stageOf("O3"), "failed");
+    assert.equal(stageOf("O4"), "done");
+  });
+  test("off by default: two comments, two DMs", async () => {
+    await hook(changesPayload(commentValue({ id: "O5" })));
+    await hook(changesPayload(commentValue({ id: "O6" })));
+    assert.equal(g.dms.length, 2);
+  });
+  test("track: the DM carries /go/<id>, which forwards and counts people but not previews", async () => {
+    await env.KV.put("origin", "https://w.example");
+    await set({ track: true });
+    await hook(changesPayload(commentValue({ id: "L1" })));
+    assert.match(g.dms[0].body.message.text, /https:\/\/w\.example\/go\/a_diwali$/);
+    const r = await go("a_diwali");
+    assert.equal(r.status, 302);
+    assert.match(r.headers.get("location"), /hands-on-fire/);
+    await go("a_diwali", { headers: { "user-agent": "facebookexternalhit/1.1" } });
+    await go("a_diwali", { method: "HEAD" });
+    await ctx.flush();
+    assert.equal((await stats()).by.a_diwali.link_taps, 1);
+    assert.equal((await go("a_nothing")).status, 404);
+    assert.equal((await go("https://evil.example")).status, 404);
+  });
+  test("track without a known address falls back to the plain link", async () => {
+    await env.KV.delete("origin");
+    await set({ track: true });
+    await hook(changesPayload(commentValue({ id: "L2" })));
+    assert.match(g.dms[0].body.message.text, /hands-on-fire/);
+  });
+  test("totals survive the 30-day clean-up; posts and days are counted", async () => {
+    await hook(changesPayload(commentValue({ id: "P1" })));
+    const now = await stats();
+    assert.equal(now.days.length, 14);
+    assert.equal(now.days.at(-1), 1);
+    assert.equal(Object.values(now.posts)[0], 1);
+    await ledger(env)("prune", { now: Date.now() + 31 * 86_400_000 });
+    const later = await stats();
+    assert.equal(later.totals.sent, 1);
+    assert.equal(later.by.a_diwali.sent, 1);
+    assert.deepEqual(later.posts, {});
   });
 });

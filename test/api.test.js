@@ -529,7 +529,7 @@ describe("automations CRUD", () => {
     assert.deepEqual(a.media_ids, ["A", "B"]);
     assert.ok(Date.parse(a.created_at) >= before - 1000 && Date.parse(a.created_at) <= Date.now() + 1000);
     assert.equal(a.updated_at, a.created_at);
-    assert.deepEqual(a.stats, { sent: 0, failed: 0, pending: 0, last_sent_at: null });
+    assert.deepEqual(a.stats, { sent: 0, failed: 0, pending: 0, last_sent_at: null, tapped: 0, unlocked: 0, link_taps: 0 });
     assert.ok(!("allowed_at" in a));
     const list = await req("GET", "/api/automations");
     assert.equal(list.json.automations.length, 1);
@@ -1342,7 +1342,7 @@ describe("contract spot checks (docs/API.md)", () => {
   test("Automation shape has exactly the documented fields", async () => {
     await putV2([]);
     const a = (await req("POST", "/api/automations", { body: { keyword: "K", dm: "d" } })).json.automation;
-    assert.deepEqual(Object.keys(a).sort(), ["ack", "aliases", "all_posts", "created_at", "dm", "enabled", "follow_gate", "gate_button", "gate_text", "id", "keyword", "like", "link", "match", "media_ids", "name", "opener", "opener_button", "stats", "updated_at"]);
+    assert.deepEqual(Object.keys(a).sort(), ["ack", "ack_more", "aliases", "all_posts", "created_at", "dm", "enabled", "follow_gate", "gate_button", "gate_text", "id", "keyword", "like", "link", "match", "media_ids", "name", "once", "opener", "opener_button", "stats", "track", "updated_at"]);
   });
   test("Activity item has exactly the documented fields", async () => {
     await putV2([mk({ keyword: "ONE" })]);
@@ -1354,7 +1354,7 @@ describe("contract spot checks (docs/API.md)", () => {
     await putV2([]);
     g.media = [{ id: "Z", media_type: "IMAGE", media_url: "u", media_product_type: "FEED", permalink: "p", timestamp: "t" }];
     const p = (await req("GET", "/api/posts")).json.posts[0];
-    assert.deepEqual(Object.keys(p).sort(), ["automation_ids", "caption", "comments_count", "id", "media_type", "permalink", "product_type", "thumbnail", "timestamp", "trial"]);
+    assert.deepEqual(Object.keys(p).sort(), ["automation_ids", "caption", "comments_count", "dms_sent", "id", "media_type", "permalink", "product_type", "thumbnail", "timestamp", "trial"]);
   });
   test("PUT /api/settings returns documented settings (dry_run, exclude_media_ids)", async () => {
     const r = await req("PUT", "/api/settings", { body: { dry_run: true } });

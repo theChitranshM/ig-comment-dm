@@ -127,9 +127,12 @@ npm run admin -- config push     # live within about a minute, no redeploy
 | `keyword` | The trigger. Case-insensitive, and it must stand alone: `guide pls` ✓, `#guide` ✓, `misguided` ✗ |
 | `aliases` | Other words that trigger the same reply: plurals, nicknames, other languages |
 | `match` | **`"fuzzy"`** (default) also forgives accents, stretched letters (`guideeee`), spaced letters (`g u i d e`), and **one typo for keywords of 5+ letters** (two for 9+). Keywords under 5 letters never get typo tolerance, so `EYE` won't fire on "bye". **`"exact"`** means spelling must match. |
-| `dm` | The private reply. Required. |
+| `dm` | The private reply. Required. `{name}` becomes their @username, here and in the public replies |
 | `link` | Optional. Added on its own line under `dm` |
 | `ack` | Optional public reply, posted only after the DM succeeds |
+| `ack_more` | Up to 5 more public replies. Each comment gets one of them, so they don't all read the same |
+| `once` | `true` sends one DM per person, however often they comment |
+| `track` | `true` sends the link through your Worker (`/go/<id>`) and counts taps. People see the Worker's address in the DM |
 | `follow_gate` | `true` sends a button first and gives the link only to people who follow you |
 | `opener`, `opener_button` | With `follow_gate`: the first DM (max 600 characters) and its button label (max 20). Empty uses the default |
 | `gate_text`, `gate_button` | With `follow_gate`: what non-followers see (max 600 characters), and the re-check button (max 20). Empty uses the default. Needs the `messaging_postbacks` subscription from `npm run admin -- subscribe` |

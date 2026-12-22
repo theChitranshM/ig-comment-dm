@@ -1,6 +1,6 @@
 // Worker entry: webhook, OAuth callback, public pages, admin API, and cron.
 import { extractPostbacks, handlePostback } from "./gate.js";
-import { handshake, verifySignature, extractComments, ingest, poll, sweepPending, refreshToken, graph, ledger, log, newBudget, _resetCaches } from "./core.js";
+import { handshake, verifySignature, extractComments, ingest, poll, sweepPending, refreshToken, graph, getConfig, ledger, log, newBudget, _resetCaches } from "./core.js";
 import { admin } from "./admin.js";
 import { api } from "./api.js";
 import { watch } from "./alerts.js";
@@ -10,7 +10,7 @@ const APP_HEADERS = {
   "content-type": "text/html; charset=utf-8",
   "cache-control": "no-store",
   "content-security-policy":
-    "default-src 'none'; img-src https: data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; " +
+    "default-src 'none'; img-src 'self' https: data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; " +
     "connect-src 'self'; base-uri 'none'; " +
     "form-action 'self'; manifest-src 'self'; frame-ancestors 'none'",
   "referrer-policy": "no-referrer",
@@ -89,6 +89,16 @@ async function rememberOrigin(env, origin) {
   originSeen = origin;
 }
 
+// A counted link: forward to the automation's link, and add one to its taps. Link previews don't count.
+const PREVIEW = /bot|crawl|spider|preview|facebookexternalhit|facebookcatalog|meta-external|whatsapp/i;
+async function goLink(request, env, ctx, id) {
+  const rule = (await getConfig(env)).automations.find((a) => a.id === id);
+  if (!rule?.link || !["GET", "HEAD"].includes(request.method)) return new Response("Not found", { status: 404 });
+  if (request.method === "GET" && !PREVIEW.test(request.headers.get("user-agent") ?? ""))
+    ctx.waitUntil(ledger(env)("count", { automation: id, what: "link_taps" }).catch((e) => log("count_failed", { automation: id, error: String(e) })));
+  return new Response(null, { status: 302, headers: { location: rule.link, "cache-control": "no-store", "referrer-policy": "no-referrer" } });
+}
+
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
@@ -119,6 +129,7 @@ export default {
         return Response.json({ ok: false, error: String(e?.message ?? e) }, { status: 500 });
       }
     }
+    if (url.pathname.startsWith("/go/")) return goLink(request, env, ctx, url.pathname.slice(4));
     if (url.pathname === "/auth/callback") return authCallback(env, url);
     if (url.pathname === "/privacy") return privacyPage(env);
     if (url.pathname === "/data-deletion") return dataDeletionPage(env);

@@ -152,7 +152,22 @@ export function matchRule(text, rules) {
   return null;
 }
 
-export const dmText = (rule) => (rule.link ? `${rule.dm}\n${rule.link}` : rule.dm);
+// {name} becomes @username. When we don't know who it is, it drops out along with the space before it.
+export const personal = (text, name) => (name ? text.replaceAll("{name}", `@${name}`) : text.replace(/\s*\{name\}/g, "").trim());
+// With `track` on, the link goes through this Worker (/go/<id>), which counts the tap and forwards it.
+export const linkFor = (rule, config) => (rule.track && rule.link && config?.origin ? `${config.origin}/go/${rule.id}` : rule.link);
+export const dmText = (rule, { config, name } = {}) => {
+  const link = linkFor(rule, config), text = personal(rule.dm, name);
+  return link ? `${text}\n${link}` : text;
+};
+// The public reply for one comment. Picked by comment id, so a retry posts the same words.
+export function ackFor(rule, commentId, name) {
+  const all = [rule.ack, ...(rule.ack_more ?? [])].filter(Boolean);
+  if (!all.length) return "";
+  let n = 0;
+  for (const ch of String(commentId)) n = (n * 31 + ch.charCodeAt(0)) >>> 0;
+  return personal(all[n % all.length], name);
+}
 
 // ---------- config + token (KV) ----------
 
@@ -161,6 +176,8 @@ export async function getConfig(env) {
   if (configCache && configCache.until > Date.now()) return configCache.value;
   const kv = await env.KV.get("config", "json").catch(() => null);
   const value = normalizeConfig(kv ?? defaultConfig); // v1 rules are migrated on read
+  // This Worker's own address (saved when the dashboard or API is used), needed only for counted links.
+  if (value.automations.some((a) => a.track)) value.origin = await env.KV.get("origin").catch(() => null);
   configCache = { value, until: Date.now() + 60_000 };
   return value;
 }
@@ -310,7 +327,7 @@ export async function ingest(comments, env, { dryRun = false, backfill = false, 
       if (c.source === "webhook") log("skip", { id: c.commentId, reason: d.reason }); // polls re-read old comments; logging those is noise
       continue;
     }
-    fire.push({ ...c, keyword: d.rule.keyword, automationId: d.rule.id, automationName: d.rule.name });
+    fire.push({ ...c, keyword: d.rule.keyword, automationId: d.rule.id, automationName: d.rule.name, once: d.rule.once });
   }
   // Drop comments the ledger already finished: they're not "waiting", and re-processing them
   // would only spend this run's send budget on dedupe no-ops. (In-flight ones are left to the sweep.)
@@ -325,7 +342,7 @@ export async function ingest(comments, env, { dryRun = false, backfill = false, 
       log("dry_run", { id: c.commentId, user: c.fromUsername, text: c.text, automation: rule.name });
       return {
         id: c.commentId, result: "dry_run", user: c.fromUsername, text: c.text, mediaId: c.mediaId, timestamp: c.timestamp,
-        automationId: rule.id, automationName: rule.name, dm: dmText(rule), ack: rule.ack,
+        automationId: rule.id, automationName: rule.name, dm: dmText(rule, { config, name: c.fromUsername }), ack: ackFor(rule, c.commentId, c.fromUsername),
       };
     });
   }
@@ -354,18 +371,22 @@ export async function processOne(commentId, env, config, call = ledger(env)) {
   if (!rule || rule.enabled === false) return finish(call, commentId, "failed", "automation removed or paused");
 
   if (lease.stage === "new") {
-    const message = rule.follow_gate ? openerMessage(rule) : { text: dmText(rule) };
+    const plain = { text: dmText(rule, { config, name: c.fromUsername }) };
+    const message = rule.follow_gate ? openerMessage(rule, c.fromUsername) : plain;
     let dm = await graph(env, "POST", `${env.IG_ID}/messages`, { body: { recipient: { comment_id: commentId }, message } });
     if (rule.follow_gate && !dm.ok && !dm.transient) {
       // Button rejected: send the plain link rather than nothing (a refused request doesn't use up the private reply).
       log("gate_dm_rejected", { id: commentId, error: dm.error });
-      dm = await graph(env, "POST", `${env.IG_ID}/messages`, { body: { recipient: { comment_id: commentId }, message: { text: dmText(rule) } } });
+      dm = await graph(env, "POST", `${env.IG_ID}/messages`, { body: { recipient: { comment_id: commentId }, message: plain } });
     }
     if (!dm.ok) {
       log("dm_failed", { id: commentId, status: dm.status, code: dm.code, error: dm.error, transient: dm.transient });
       return dm.transient ? release(call, commentId, dm.error) : finish(call, commentId, "failed", `dm: ${dm.error}`);
     }
     await call("advance", { id: commentId, stage: "dm_sent" });
+    // A button tap only tells us an id, so remember the name for the DM that follows it.
+    if (rule.follow_gate && rule.dm.includes("{name}") && c.fromUsername && dm.data?.recipient_id)
+      await call("remember", { person: String(dm.data.recipient_id), name: c.fromUsername }).catch(() => {});
     log("dm_sent", { id: commentId, keyword: rule.keyword, from: c.fromUsername });
     // Best effort, once: a failed like never blocks the reply or triggers a retry.
     if (rule.like) {
@@ -375,8 +396,9 @@ export async function processOne(commentId, env, config, call = ledger(env)) {
     }
   }
 
-  if (!rule.ack) return finish(call, commentId, "done");
-  const ack = await graph(env, "POST", `${commentId}/replies`, { body: { message: rule.ack } });
+  const words = ackFor(rule, commentId, c.fromUsername);
+  if (!words) return finish(call, commentId, "done");
+  const ack = await graph(env, "POST", `${commentId}/replies`, { body: { message: words } });
   if (!ack.ok) {
     log("ack_failed", { id: commentId, status: ack.status, error: ack.error, transient: ack.transient });
     return ack.transient ? release(call, commentId, ack.error) : finish(call, commentId, "done_noack", `ack: ${ack.error}`);

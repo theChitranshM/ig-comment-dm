@@ -25,6 +25,9 @@ export function normalizeAutomation(a, fallbackTime = new Date(0).toISOString())
     dm: str(a.dm),
     link: str(a.link),
     ack: str(a.ack),
+    ack_more: uniq((Array.isArray(a.ack_more) ? a.ack_more : []).map(str).filter(Boolean)), // more public replies; each comment gets one of them
+    once: a.once === true, // one DM per person, however often they comment
+    track: a.track === true, // send the link through /go/<id> so taps can be counted
     like: a.like === true, // like their comment once the DM lands (needs instagram_manage_engagement)
     follow_gate: a.follow_gate === true, // DM a button; only followers get the link (see gate.js)
     opener: str(a.opener),
@@ -89,7 +92,10 @@ export function validateAutomation(a, others) {
   if (a.keyword.length > 60) return "Keep the keyword under 60 characters.";
   if (!a.dm) return "Write the DM people will receive.";
   if (a.link && !/^https?:\/\/[^\s]+\.[^\s]+$/i.test(a.link)) return "The link must start with http:// or https://.";
-  if ((a.link ? `${a.dm}\n${a.link}` : a.dm).length > 1000) return "The DM (including the link) must be 1000 characters or fewer.";
+  // {name} can grow to a 30-character username plus the @.
+  if ((a.link ? `${a.dm}\n${a.link}` : a.dm).replaceAll("{name}", "x".repeat(31)).length > 1000) return "The DM (including the link) must be 1000 characters or fewer.";
+  if (a.ack_more.length > 5) return "Add at most 5 more public replies.";
+  if (a.ack_more.some((x) => x.length > 300)) return "Keep each public reply to 300 characters or fewer.";
   if (a.ack.length > 300) return "Keep the public reply to 300 characters or fewer.";
   if (a.opener.length > 600 || a.gate_text.length > 600) return "Keep follow-to-unlock messages to 600 characters or fewer.";
   if ([...a.opener_button].length > 20 || [...a.gate_button].length > 20) return "Button labels can be at most 20 characters.";

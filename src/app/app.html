@@ -387,7 +387,7 @@ main{max-width:960px;margin:0 auto;padding:32px 24px 96px}
   main{padding:20px 16px calc(88px + env(safe-area-inset-bottom))}
   .banners{padding:0 16px}
   .banner{flex-direction:column}
-  .btab{display:grid;grid-template-columns:repeat(4,1fr);position:fixed;left:0;right:0;bottom:0;z-index:20;background:var(--surface);border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom)}
+  .btab{display:grid;grid-template-columns:repeat(5,1fr);position:fixed;left:0;right:0;bottom:0;z-index:20;background:var(--surface);border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom)}
   .btab a{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;min-height:56px;font-size:11px;font-weight:500;color:var(--ink-3);text-decoration:none}
   .btab a[aria-current=page]{color:var(--ink)}
   .btab svg{width:22px;height:22px}
@@ -868,6 +868,8 @@ function automationRow(a, i, n, list) {
         h('span', { class: !a.all_posts && !a.media_ids.length ? 'warn' : '' }, scopeText(a)),
         s.sent ? h('span', {}, `Sent to ${fmtN(s.sent)}`) : h('span', {}, 'Nothing sent yet'),
         s.last_sent_at ? h('span', {}, 'Last sent ', timeEl(s.last_sent_at)) : '',
+        a.follow_gate && s.tapped ? h('span', {}, `${fmtN(s.unlocked)} of ${fmtN(s.tapped)} unlocked`) : '',
+        a.track ? h('span', {}, plural(s.link_taps || 0, 'link tap', 'link taps')) : '',
         s.failed ? h('span', { class: 'bad' }, `${fmtN(s.failed)} failed`) : '', wait)),
     h('div', { class: 'rside' }, h('a', { class: 'btn sm', href: edit }, 'Edit'), more));
   row.addEventListener('click', (e) => { if (!e.target.closest('button,a,input,.sw')) go(edit); });
@@ -927,7 +929,7 @@ function openRowMenu(btn, a, i, n) {
 }
 async function duplicateAutomation(a) {
   try {
-    const r = await api('POST', '/api/automations', { name: `${a.name} copy`, enabled: false, keyword: a.keyword, aliases: a.aliases, match: a.match, dm: a.dm, link: a.link, ack: a.ack, like: a.like, follow_gate: a.follow_gate, opener: a.opener, opener_button: a.opener_button, gate_text: a.gate_text, gate_button: a.gate_button, all_posts: a.all_posts, media_ids: a.media_ids });
+    const r = await api('POST', '/api/automations', { name: `${a.name} copy`, enabled: false, keyword: a.keyword, aliases: a.aliases, match: a.match, dm: a.dm, link: a.link, ack: a.ack, ack_more: a.ack_more, once: a.once, track: a.track, like: a.like, follow_gate: a.follow_gate, opener: a.opener, opener_button: a.opener_button, gate_text: a.gate_text, gate_button: a.gate_button, all_posts: a.all_posts, media_ids: a.media_ids });
     S.automations.push(r.automation); invalidatePosts(); S.ui.renderList?.(); loadOverview().catch(() => {});
     toast('Duplicated as a paused copy.', 'ok');
   } catch {}
@@ -1040,7 +1042,7 @@ function viewPosts(main) {
 /* ---------- activity view ---------- */
 const STAGES = {
   done: ['ok', 'Sent'], done_noack: ['ok', 'Sent, no reply'], dm_sent: ['warn', 'DM sent, reply pending'],
-  new: ['warn', 'Queued'], failed: ['bad', 'Failed'],
+  new: ['warn', 'Queued'], failed: ['bad', 'Failed'], skipped: ['', 'Already had it'],
 };
 const FILTERS = { all: null, sent: ['done', 'done_noack'], failed: ['failed'], pending: ['new', 'dm_sent'] };
 function viewActivity(main) {
@@ -1253,10 +1255,11 @@ function buildEditor(isNew, orig, presetPost, key) {
     name: orig?.name || '', enabled: orig ? orig.enabled : true, keyword: orig?.keyword || '', aliases: [...(orig?.aliases || [])],
     match: orig?.match || 'fuzzy', dm: orig?.dm || '', link: orig?.link || '', ack: isNew ? DEFAULT_ACK : (orig?.ack || ''), like: isNew ? true : orig?.like === true,
     follow_gate: orig?.follow_gate === true, opener: orig?.opener || '', opener_button: orig?.opener_button || '', gate_text: orig?.gate_text || '', gate_button: orig?.gate_button || '',
+    ack_more: [...(orig?.ack_more || [])], once: isNew ? true : orig?.once === true, track: orig?.track === true,
     all_posts: !!orig?.all_posts, media_ids: [...(orig?.media_ids || [])],
   };
   if (isNew && presetPost) d.media_ids = [presetPost];
-  const norm = () => JSON.stringify([d.name.trim(), d.enabled, d.keyword.trim().toUpperCase(), d.aliases, d.match, d.dm.trim(), d.link.trim(), d.ack.trim(), d.like, d.follow_gate, d.opener.trim(), d.opener_button.trim(), d.gate_text.trim(), d.gate_button.trim(), d.all_posts, [...d.media_ids].sort()]);
+  const norm = () => JSON.stringify([d.name.trim(), d.enabled, d.keyword.trim().toUpperCase(), d.aliases, d.match, d.dm.trim(), d.link.trim(), d.ack.trim(), d.ack_more, d.once, d.track, d.like, d.follow_gate, d.opener.trim(), d.opener_button.trim(), d.gate_text.trim(), d.gate_button.trim(), d.all_posts, [...d.media_ids].sort()]);
   const snap = norm();
   const dirty = () => norm() !== snap;
   const account = S.overview?.account;
@@ -1308,6 +1311,12 @@ function buildEditor(isNew, orig, presetPost, key) {
   const linkErr = h('p', { class: 'err', id: 'f-link-e', hidden: true });
   const ack = h('textarea', { class: 'in', id: 'f-ack', rows: '2', placeholder: 'sent! check your dms', value: d.ack, 'aria-describedby': 'f-ack-e' });
   const ackErr = h('p', { class: 'err', id: 'f-ack-e', hidden: true }); const ackCount = h('span', { class: 'count' });
+  const ackMore = h('textarea', { class: 'in', id: 'f-ack_more', rows: '3', placeholder: 'it’s in your dms\ncheck your requests folder too', value: d.ack_more.join('\n') });
+  ackMore.addEventListener('input', () => { d.ack_more = ackMore.value.split('\n').map((x) => x.trim()).filter(Boolean); ackErr.hidden = true; sync(); });
+  const flag = (k, label) => { const el = sw(d[k], label, (on) => { d[k] = on; el.setAttribute('aria-checked', String(on)); sync(); }); return el; };
+  const onceSw = flag('once', 'One DM per person'), trackSw = flag('track', 'Count link taps');
+  const swRow = (label, help, el) => h('div', { class: 'field', style: 'margin:16px 0 0;display:flex;gap:12px;align-items:flex-start;justify-content:space-between' },
+    h('div', {}, h('div', { class: 'lbl' }, label), h('p', { class: 'help', style: 'margin:2px 0 0' }, help)), el);
   /* follow to unlock */
   const gIn = (k, tag, extra = {}) => { const el = h(tag, { class: 'in', id: 'f-' + k, placeholder: GATE[k], value: d[k], ...extra }); el.addEventListener('input', () => { d[k] = el.value; sync(); }); return el; };
   const gOpener = gIn('opener', 'textarea', { rows: '2' }), gOpenerBtn = gIn('opener_button', 'input', { maxlength: '20' });
@@ -1372,7 +1381,7 @@ function buildEditor(isNew, orig, presetPost, key) {
         h('div', { class: 'pt-top', style: 'justify-content:center;font-weight:600' }, 'Comments'),
         h('div', { class: 'thread', style: 'justify-content:flex-start;padding:6px 0' },
           h('div', { class: 'cm' }, h('span', { class: 'pa s', style: 'background:#8a6f5c' }, 'M'), h('div', { class: 'b' }, h('div', {}, h('b', {}, 'mira.codes'), `${kwTxt} pls 🙏`), h('div', { class: 'm' }, '2m   Reply'))),
-          d.ack.trim() ? h('div', { class: 'cm re' }, pa('s'), h('div', { class: 'b' }, h('div', {}, h('b', {}, user), h('span', { class: 'au' }, 'Author')), h('div', {}, h('em', {}, '@mira.codes'), ' ' + d.ack.trim()), h('div', { class: 'm' }, 'Just now   Reply')))
+          d.ack.trim() ? h('div', { class: 'cm re' }, pa('s'), h('div', { class: 'b' }, h('div', {}, h('b', {}, user), h('span', { class: 'au' }, 'Author')), h('div', {}, h('em', {}, '@mira.codes'), ' ' + d.ack.trim().replaceAll('{name}', '@mira.codes')), h('div', { class: 'm' }, 'Just now   Reply')))
             : h('div', { class: 'cm re none' }, 'No public reply. Only the DM goes out.')),
         h('div', { class: 'cmp' }, 'Add a comment…')];
     }
@@ -1420,14 +1429,19 @@ function buildEditor(isNew, orig, presetPost, key) {
           h('p', { class: 'help', id: 'f-try-h' }, isNew ? 'This one isn’t saved yet, so tests run against your existing automations. Save it to test its own keyword.' : 'Tests run against the saved version of your automations.'))),
       h('section', {},
         h('div', { class: 'sh' }, h('h3', {}, 'Message')),
-        h('div', { class: 'field' }, h('label', { for: 'f-dm' }, 'Direct message', dmCount), dm, dmErr),
+        h('div', { class: 'field' }, h('label', { for: 'f-dm' }, 'Direct message', dmCount), dm, dmErr,
+          h('p', { class: 'help' }, 'Write {name} to use their @username.')),
         h('div', { class: 'field' }, h('label', { for: 'f-link' }, 'Link', h('span', { class: 'mute' }, 'Optional')), link, linkErr),
         h('div', { class: 'field' }, h('label', { for: 'f-ack' }, 'Public reply', ackCount), ack, ackErr,
           h('p', { class: 'help' }, 'Posted under their comment after the DM goes out. Leave it empty to stay quiet.')),
+        h('div', { class: 'field' }, h('label', { for: 'f-ack_more' }, 'More public replies', h('span', { class: 'mute' }, 'Optional')), ackMore,
+          h('p', { class: 'help' }, 'One per line, up to 5. Each comment gets one of them, so your replies don’t all read the same.')),
         h('div', { class: 'field', style: 'margin-bottom:0;display:flex;gap:12px;align-items:flex-start;justify-content:space-between' },
           h('div', {}, h('div', { class: 'lbl', id: 'f-like' }, 'Like their comment'),
             h('p', { class: 'help', style: 'margin:2px 0 0' }, 'Adds a like from your account after the DM goes out.')),
           likeSw),
+        swRow('One DM per person', 'Someone who comments twice gets it once.', onceSw),
+        swRow('Count link taps', 'The link goes through this Worker first, so people see its address in the DM.', trackSw),
         h('div', { class: 'field', style: 'margin:16px 0 0;display:flex;gap:12px;align-items:flex-start;justify-content:space-between' },
           h('div', {}, h('div', { class: 'lbl', id: 'f-gate' }, 'Follow to unlock'),
             h('p', { class: 'help', style: 'margin:2px 0 0' }, 'Their DM gets a button instead of the link. Only people who follow you get the link.')),
@@ -1466,8 +1480,9 @@ function buildEditor(isNew, orig, presetPost, key) {
     if (!d.dm.trim()) return fieldErr('Write the message people should get.');
     if (d.link.trim() && !safeUrl(d.link.trim())) return fieldErr('Link must start with http:// or https://');
     if (full_dm().length > 1000) return fieldErr('The DM, including the link, can be at most 1000 characters.');
-    if (d.ack.length > 300) return fieldErr('Public reply can be at most 300 characters.');
-    const payload = { name: d.name.trim() || keyword[0] + keyword.slice(1).toLowerCase(), enabled: d.enabled, keyword, aliases: d.aliases, match: d.match, dm: d.dm.trim(), link: d.link.trim(), ack: d.ack.trim(), like: d.like, follow_gate: d.follow_gate, opener: d.opener.trim(), opener_button: d.opener_button.trim(), gate_text: d.gate_text.trim(), gate_button: d.gate_button.trim(), all_posts: d.all_posts, media_ids: d.all_posts ? (orig?.media_ids || []) : d.media_ids };
+    if (d.ack_more.length > 5) return fieldErr('Add at most 5 more public replies.');
+    if ([d.ack, ...d.ack_more].some((x) => x.length > 300)) return fieldErr('Public reply can be at most 300 characters.');
+    const payload = { name: d.name.trim() || keyword[0] + keyword.slice(1).toLowerCase(), enabled: d.enabled, keyword, aliases: d.aliases, match: d.match, dm: d.dm.trim(), link: d.link.trim(), ack: d.ack.trim(), ack_more: d.ack_more, once: d.once, track: d.track, like: d.like, follow_gate: d.follow_gate, opener: d.opener.trim(), opener_button: d.opener_button.trim(), gate_text: d.gate_text.trim(), gate_button: d.gate_button.trim(), all_posts: d.all_posts, media_ids: d.all_posts ? (orig?.media_ids || []) : d.media_ids };
     ed.busy = true; saveBtn.disabled = saveTop.disabled = true;
     try {
       const r = isNew ? await api('POST', '/api/automations', payload, { silent: true }) : await api('PUT', `/api/automations/${encodeURIComponent(orig.id)}`, payload, { silent: true });

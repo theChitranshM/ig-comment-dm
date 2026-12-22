@@ -57,14 +57,16 @@ async function saveConfig(env, cfg) {
 async function readBody(req) {
   try { return await req.json(); } catch { return null; }
 }
-const EDITABLE = ["name", "enabled", "keyword", "aliases", "match", "dm", "link", "ack", "like", "follow_gate", "opener", "opener_button", "gate_text", "gate_button", "all_posts", "media_ids"];
+const EDITABLE = ["name", "enabled", "keyword", "aliases", "match", "dm", "link", "ack", "ack_more", "once", "track", "like", "follow_gate", "opener", "opener_button", "gate_text", "gate_button", "all_posts", "media_ids"];
+// What this version can do, so another screen (or an older one) knows which fields to offer.
+const FEATURES = ["retry", "ack_more", "name", "once", "track", "counts"];
 const pick = (o) => Object.fromEntries(EDITABLE.filter((k) => o && k in o).map((k) => [k, o[k]]));
 
 function withStats(a, stats) {
-  const s = stats.by[a.id] ?? { sent: 0, failed: 0, pending: 0, last_sent_at: null };
+  const s = stats.by[a.id] ?? { sent: 0, failed: 0, pending: 0, last_sent_at: null, tapped: 0, unlocked: 0, link_taps: 0 };
   const legacy = stats.by[`kw:${a.keyword}`]; // records from before automations had ids
   const sum = legacy && a.id === `a_${a.keyword.toLowerCase().replace(/[^a-z0-9]+/g, "")}`
-    ? { sent: s.sent + legacy.sent, failed: s.failed + legacy.failed, pending: s.pending + legacy.pending, last_sent_at: Math.max(s.last_sent_at ?? 0, legacy.last_sent_at ?? 0) || null }
+    ? { ...s, sent: s.sent + legacy.sent, failed: s.failed + legacy.failed, pending: s.pending + legacy.pending, last_sent_at: Math.max(s.last_sent_at ?? 0, legacy.last_sent_at ?? 0) || null }
     : s;
   const { allowed_at, all_posts_since, ...pub } = a;
   return { ...pub, stats: { ...sum, last_sent_at: sum.last_sent_at ? new Date(sum.last_sent_at).toISOString() : null } };
@@ -156,7 +158,8 @@ export async function api(request, env, url) {
     const [{ health: h, account }, stats] = await Promise.all([health(env, url.origin), call("stats")]);
     return json({
       account, health: h,
-      totals: { automations: cfg.automations.length, active: cfg.automations.filter((a) => a.enabled).length, ...stats.totals, sent_total: stats.totals.sent },
+      totals: { automations: cfg.automations.length, active: cfg.automations.filter((a) => a.enabled).length, ...stats.totals, sent_total: stats.totals.sent, days: stats.days },
+      features: FEATURES,
       settings: { dry_run: cfg.dry_run, exclude_media_ids: cfg.exclude_media_ids },
       alerts: alertChannels(env),
     });
@@ -242,13 +245,13 @@ export async function api(request, env, url) {
       limit: String(Math.min(Number(url.searchParams.get("limit")) || 24, 50)),
     };
     if (url.searchParams.get("after")) query.after = url.searchParams.get("after");
-    const r = await graph(env, "GET", `${env.IG_ID}/media`, { query });
+    const [r, { posts: sent }] = await Promise.all([graph(env, "GET", `${env.IG_ID}/media`, { query }), call("stats")]);
     if (!r.ok) return fail(502, `Instagram: ${r.error}`);
     return json({
       posts: (r.data.data ?? []).map((m) => ({
         id: m.id, caption: m.caption ?? "", media_type: m.media_type, product_type: m.media_product_type,
         thumbnail: m.thumbnail_url ?? (m.media_type === "IMAGE" || m.media_type === "CAROUSEL_ALBUM" ? m.media_url : null) ?? null,
-        permalink: m.permalink, timestamp: m.timestamp, comments_count: m.comments_count ?? 0,
+        permalink: m.permalink, timestamp: m.timestamp, comments_count: m.comments_count ?? 0, dms_sent: sent[m.id] ?? 0,
         trial: m.media_product_type === "REELS" && m.is_shared_to_feed === false,
         automation_ids: cfg.automations.filter((a) => runsOn(a, m.id, cfg)).map((a) => a.id),
       })),
