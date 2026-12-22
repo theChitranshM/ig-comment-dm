@@ -23,11 +23,11 @@ export async function inspect(env, commentId) {
   const r = await graph(env, "GET", commentId, { query: { fields: "id,username,parent_id,replies{username,text}" } });
   if (r.ok) {
     const mine = (r.data.replies?.data ?? []).filter((x) => String(x.username ?? "").toLowerCase() === me);
-    return { state: mine.length ? "answered" : "ready", nested: false, reply_id: mine[0]?.id ?? null };
+    return { state: mine.length ? "answered" : "ready", user: r.data.username ?? null, nested: false, reply_id: mine[0]?.id ?? null };
   }
   if (r.code === 100) {
     const s = await graph(env, "GET", commentId, { query: { fields: "id,username,parent_id" } });
-    if (s.ok) return { state: "ready", nested: true };
+    if (s.ok) return { state: "ready", user: s.data.username ?? null, nested: true };
     return { state: s.transient ? "error" : "missing", error: s.error };
   }
   return { state: r.transient ? "error" : "missing", error: r.error };

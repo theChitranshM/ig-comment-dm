@@ -1,6 +1,6 @@
 // /api/* — the dashboard's JSON API (contract: docs/API.md).
 // Auth: an HMAC-signed session cookie from POST /api/login, or `Authorization: Bearer <ADMIN_KEY>`.
-import { graph, getConfig, ledger, poll, matchRule, newBudget, _resetCaches, log } from "./core.js";
+import { graph, getConfig, ledger, poll, matchRule, newBudget, retryFailed, _resetCaches, log } from "./core.js";
 import { normalizeConfig, normalizeAutomation, validateAutomation, applyEdit, runsOn } from "./automations.js";
 import { alertChannels, notify } from "./alerts.js";
 import { checkRows, sendRow, MAX_CHECK_ROWS } from "./bulk.js";
@@ -116,6 +116,12 @@ async function connectLink(env, origin) {
 
 // ---------- router ----------
 
+function sendResults(rows) {
+  const results = rows.map((x) => ({ comment_id: x.id, result: x.result, note: x.note ?? x.error ?? null }));
+  const count = (...kinds) => results.filter((x) => kinds.includes(x.result)).length;
+  return { sent: count("done", "done_noack"), queued: count("queued", "retry"), failed: count("failed"), results };
+}
+
 export async function api(request, env, url) {
   const path = url.pathname;
   const method = request.method;
@@ -203,13 +209,7 @@ export async function api(request, env, url) {
       const body = await readBody(request);
       const only = Array.isArray(body?.comment_ids) && body.comment_ids.length ? body.comment_ids.map(String) : null;
       const r = await poll(env, { full: true, backfill: true, onlyAutomation: id, onlyComments: only, budget: newBudget(env) });
-      const results = r.results.map((x) => ({ comment_id: x.id, result: x.result, note: x.note ?? x.error ?? null }));
-      return json({
-        sent: results.filter((x) => x.result === "done" || x.result === "done_noack").length,
-        queued: results.filter((x) => x.result === "queued" || x.result === "retry").length,
-        failed: results.filter((x) => x.result === "failed").length,
-        results,
-      });
+      return json(sendResults(r.results));
     }
   }
 
@@ -276,6 +276,14 @@ export async function api(request, env, url) {
         return { ...i, automation_id: i.automation_id ?? a?.id ?? null, automation_name: names[i.automation_id] ?? i.automation_name ?? a?.name ?? i.keyword };
       }),
     });
+  }
+
+  // POST /api/activity/retry: try failed comments again, up to 50 at a time
+  if (method === "POST" && path === "/api/activity/retry") {
+    if (cfg.dry_run) return fail(409, "Preview mode is on, so nothing can be sent. Turn it off in Settings first.");
+    const ids = (await readBody(request))?.comment_ids;
+    if (!Array.isArray(ids) || !ids.length || ids.length > 50) return fail(400, "Send 1 to 50 comment_ids.");
+    return json(sendResults(await retryFailed(env, ids.map(String))));
   }
 
   if (method === "POST" && path === "/api/alerts/test") {

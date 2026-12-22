@@ -6,7 +6,7 @@
 //
 // Record: { item, stage: new|dm_sent|done|done_noack|failed, attempts, leaseUntil, created, updated, note }
 
-const OPS = new Set(["enqueue", "begin", "advance", "release", "pending", "get", "status", "prune", "stats", "activity", "lookup", "once", "hit"]);
+const OPS = new Set(["enqueue", "begin", "advance", "release", "pending", "get", "status", "prune", "stats", "activity", "lookup", "once", "hit", "retry"]);
 const SENT = new Set(["dm_sent", "done", "done_noack"]);
 const TERMINAL = new Set(["done", "done_noack", "failed"]);
 const LEASE_MS = 120_000;
@@ -73,6 +73,20 @@ export class Ledger {
     if (rec.attempts >= MAX_ATTEMPTS) rec.stage = "failed";
     await this.storage.put(k, rec);
     return { ok: true, stage: rec.stage };
+  }
+
+  // Put failed comments back in line. One whose DM already went out goes back to the public reply, never to a second DM.
+  async retry({ ids = [], now }) {
+    const ready = [];
+    for (const id of new Set(ids)) {
+      const k = this.key(id), rec = await this.storage.get(k);
+      if (rec?.stage !== "failed") continue;
+      Object.assign(rec, { stage: rec.sentAt ? "dm_sent" : "new", attempts: 0, leaseUntil: 0, updated: now });
+      delete rec.note;
+      await this.storage.put(k, rec);
+      ready.push(id);
+    }
+    return { ids: ready };
   }
 
   async pending({ now }) {

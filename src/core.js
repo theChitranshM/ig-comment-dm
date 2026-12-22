@@ -395,6 +395,16 @@ async function release(call, id, error) {
 }
 
 // Retry anything queued but unfinished (lease expired).
+// Try failed comments again. Past the send budget they stay in line and the next sweep sends them.
+export async function retryFailed(env, ids, { budget = newBudget(env) } = {}) {
+  const config = await getConfig(env), call = ledger(env), results = [];
+  for (const id of (await call("retry", { ids })).ids) {
+    if (budget.sends-- > 0) results.push(await processOne(id, env, config, call));
+    else results.push({ id, result: "queued" });
+  }
+  return results;
+}
+
 export async function sweepPending(env, { budget = newBudget(env) } = {}) {
   const config = await getConfig(env);
   const call = ledger(env);

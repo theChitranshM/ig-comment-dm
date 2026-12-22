@@ -1089,6 +1089,71 @@ describe("GET /api/activity", () => {
   });
 });
 
+describe("POST /api/activity/retry", () => {
+  const retry = (...ids) => req("POST", "/api/activity/retry", { body: { comment_ids: ids } });
+  const row = async (id) => (await req("GET", "/api/activity")).json.items.find((i) => i.comment_id === id);
+  const refused = { status: 400, body: { error: { message: "blocked", code: 100 } } };
+
+  test("a failed DM goes out on retry, once, and its note clears", async () => {
+    await putV2([mk({ id: "a_A", keyword: "ONE" })]);
+    g.failNext("dm", refused);
+    await webhook({ id: "F1", text: "one", media: "A" });
+    assert.equal((await row("F1")).stage, "failed");
+    const before = g.dms.length, r = await retry("F1", "F1");
+    assert.equal(r.status, 200);
+    assert.deepEqual([r.json.sent, r.json.queued, r.json.failed], [1, 0, 0]);
+    assert.equal(g.dms.length, before + 1);
+    const now = await row("F1");
+    assert.equal(now.stage, "done");
+    assert.equal(now.note, null);
+    assert.deepEqual((await retry("F1")).json.results, []); // done now, so nothing goes out again
+    assert.equal(g.dms.length, before + 1);
+  });
+
+  test("still refused: stays failed and says why", async () => {
+    await putV2([mk({ id: "a_A", keyword: "ONE" })]);
+    g.failNext("dm", refused, refused);
+    await webhook({ id: "F1", text: "one", media: "A" });
+    const r = await retry("F1");
+    assert.equal(r.json.failed, 1);
+    assert.match(r.json.results[0].note, /blocked/);
+  });
+
+  test("DM already sent, public reply failed: only the reply is tried again", async () => {
+    await putV2([mk({ id: "a_A", keyword: "ONE", ack: "sent" })]);
+    const call = ledger(env), now = Date.now();
+    await call("enqueue", { now, items: [{ commentId: "F2", keyword: "ONE", automationId: "a_A", text: "one", fromId: "1", mediaId: "A", source: "poll" }] });
+    await call("advance", { id: "F2", stage: "dm_sent", now });
+    await call("advance", { id: "F2", stage: "failed", note: "reply timed out", now });
+    const r = await retry("F2");
+    assert.equal(r.json.sent, 1);
+    assert.equal(g.dms.length, 0);
+    assert.equal(g.replies.length, 1);
+  });
+
+  test("past the send budget the rest wait in line", async () => {
+    env.MAX_SENDS_PER_RUN = "1";
+    await putV2([mk({ id: "a_A", keyword: "ONE" })]);
+    const call = ledger(env), now = Date.now();
+    for (const id of ["F1", "F2"]) {
+      await call("enqueue", { now, items: [{ commentId: id, keyword: "ONE", automationId: "a_A", text: "one", fromId: "1", mediaId: "A", source: "poll" }] });
+      await call("advance", { id, stage: "failed", note: "x", now });
+    }
+    const r = await retry("F1", "F2");
+    assert.deepEqual([r.json.sent, r.json.queued], [1, 1]);
+    assert.equal((await row("F2")).stage, "new");
+  });
+
+  test("needs login, a list, and preview mode off", async () => {
+    await putV2([mk({ id: "a_A", keyword: "ONE" })]);
+    assert.equal((await req("POST", "/api/activity/retry", { auth: "none", body: { comment_ids: ["F1"] } })).status, 401);
+    assert.equal((await retry()).status, 400);
+    await req("PUT", "/api/settings", { body: { dry_run: true } });
+    assert.equal((await retry("F1")).status, 409);
+    assert.equal(g.dms.length, 0);
+  });
+});
+
 // =====================================================================
 describe("GET /api/overview", () => {
   test("everything green -> ok true, account populated, totals numeric", async () => {
@@ -1354,6 +1419,7 @@ describe("bulk replies", () => {
     assert.equal(r.status, 200);
     assert.deepEqual(r.json.rows.map((x) => x.state), ["ready", "answered", "ready", "missing", "invalid", "invalid"]);
     assert.equal(r.json.rows[2].nested, true);
+    assert.deepEqual(r.json.rows.slice(0, 4).map((x) => x.user), ["fan1", "fan2", "fan3", undefined]);
     assert.equal(g.posts.length, 0);
   });
 

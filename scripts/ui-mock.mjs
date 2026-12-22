@@ -298,6 +298,18 @@ async function api(req, res, url) {
     const limit = Math.min(Number(url.searchParams.get('limit')) || 50, 200);
     return json(res, 200, { items: [...activity].sort((a, b) => b.updated_at.localeCompare(a.updated_at)).slice(0, limit) });
   }
+  if (path === '/api/bulk-replies/check' && method === 'POST') {
+    return json(res, 200, { rows: (body.rows || []).map((r, i) => ({ comment_id: r.comment_id, state: 'ready', user: activity[i].user, nested: false })) });
+  }
+  if (path === '/api/activity/retry' && method === 'POST') {
+    const rows = activity.filter((x) => x.stage === 'failed' && (body.comment_ids || []).includes(x.comment_id));
+    const results = rows.map((x) => {
+      const gone = /unavailable/.test(x.note);
+      Object.assign(x, { stage: gone ? 'failed' : 'done', note: gone ? x.note : null, updated_at: new Date().toISOString() });
+      return { comment_id: x.comment_id, result: x.stage, note: x.note };
+    });
+    return json(res, 200, { sent: results.filter((r) => r.result === 'done').length, queued: 0, failed: results.filter((r) => r.result === 'failed').length, results });
+  }
   if (path === '/api/alerts/test' && method === 'POST') return json(res, 200, { sent: 1, channels: [{ channel: 'ntfy', ok: true }] });
   if (path === '/api/reconnect' && method === 'POST') {
     healthMode = 'ok';

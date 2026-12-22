@@ -5,6 +5,8 @@ All notable changes to this project are documented here. The format follows [Kee
 ## [Unreleased]
 
 ### Added
+- `POST /api/activity/retry`: try failed comments again. A person who already got the DM never gets it twice.
+- `POST /api/bulk-replies/check` also says who wrote each comment.
 - Replies tab: load a JSONL list of `comment_id` and `text`, check every comment, then post the public replies one at a time, about 4 seconds apart. It stops at the first error, skips comments you already answered, and respects preview mode.
 
 ## [1.5.0] - 2026-11-12
